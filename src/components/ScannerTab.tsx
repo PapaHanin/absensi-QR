@@ -11,7 +11,6 @@ interface ScannerTabProps {
   settings: SystemSettings;
   teachers?: Teacher[];
   currentTeacher?: Teacher | null;
-  onSelectTeacher?: (teacher: Teacher) => void;
   onRecordAttendance: (
     student: Student,
     scannedVia: 'QR Camera' | 'Manual Input' | 'Simulator',
@@ -27,7 +26,6 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
   settings,
   teachers = [],
   currentTeacher,
-  onSelectTeacher,
   onRecordAttendance,
 }) => {
   const [cameras, setCameras] = useState<CameraDevice[]>([]);
@@ -35,6 +33,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [isStartingCamera, setIsStartingCamera] = useState<boolean>(false);
   const [scanError, setScanError] = useState<string>('');
+  const [scanningTeacherId, setScanningTeacherId] = useState<string>('');
 
   // Permission API state ('granted' | 'denied' | 'prompt')
   const [permissionState, setPermissionState] = useState<'granted' | 'denied' | 'prompt'>('prompt');
@@ -98,8 +97,13 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
         return;
       }
 
+      const isAdmin =
+        currentTeacher?.role === 'admin' || currentTeacher?.teacherType === 'admin';
       setScanError('');
       const activeT =
+        (isAdmin && scanningTeacherId
+          ? teachers.find((t) => t.id === scanningTeacherId)
+          : null) ||
         currentTeacher ||
         teachers.find((t) => t.role === 'admin' || t.teacherType === 'admin') ||
         teachers[0];
@@ -107,7 +111,7 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
       playScanBeep(!isDuplicate);
       setLastScanResult({ student, record, isDuplicate });
     },
-    [students, onRecordAttendance, currentTeacher, teachers]
+    [students, onRecordAttendance, currentTeacher, teachers, scanningTeacherId]
   );
 
   // Fetch camera devices silently without showing intrusive errors on load
@@ -394,7 +398,12 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
 
       {/* Active Teacher Banner */}
       {(() => {
+        const isAdmin =
+          currentTeacher?.role === 'admin' || currentTeacher?.teacherType === 'admin';
         const activeT =
+          (isAdmin && scanningTeacherId
+            ? teachers.find((t) => t.id === scanningTeacherId)
+            : null) ||
           currentTeacher ||
           teachers.find((t) => t.role === 'admin' || t.teacherType === 'admin') ||
           teachers[0];
@@ -433,20 +442,17 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
               </div>
             </div>
 
-            {/* Quick Switch Teacher Selector */}
-            <div className="flex items-center gap-2 self-start sm:self-auto">
-              {teachers && teachers.length > 0 && onSelectTeacher && (
+            {/* Admin-only Attribution Selector (does not switch logged-in account) */}
+            {isAdmin && teachers && teachers.length > 1 && (
+              <div className="flex items-center gap-2 self-start sm:self-auto">
                 <div className="flex items-center gap-1.5 bg-white/90 dark:bg-slate-900/90 border border-indigo-200 dark:border-indigo-800 px-3 py-1.5 rounded-xl shadow-2xs">
                   <label htmlFor="active-scanner-teacher-select" className="text-[11px] font-bold text-indigo-900 dark:text-indigo-200 whitespace-nowrap">
-                    Ganti Guru:
+                    Petugas Scan:
                   </label>
                   <select
                     id="active-scanner-teacher-select"
                     value={activeT.id}
-                    onChange={(e) => {
-                      const selected = teachers.find((t) => t.id === e.target.value);
-                      if (selected) onSelectTeacher(selected);
-                    }}
+                    onChange={(e) => setScanningTeacherId(e.target.value)}
                     className="text-xs font-bold text-slate-800 dark:text-slate-100 bg-transparent focus:outline-none cursor-pointer"
                   >
                     {teachers.map((t) => (
@@ -456,8 +462,8 @@ export const ScannerTab: React.FC<ScannerTabProps> = ({
                     ))}
                   </select>
                 </div>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         );
       })()}

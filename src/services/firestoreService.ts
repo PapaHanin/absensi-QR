@@ -8,7 +8,7 @@ import {
   getDocs,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { getActiveDb, handleFirestoreError, OperationType } from '../firebase';
 import { Student, AttendanceRecord, SystemSettings, Teacher, ScheduledLeave, BehaviorLog } from '../types';
 import { CloudSyncPayload } from '../utils/cloudSync';
 
@@ -43,7 +43,7 @@ export function subscribeToStudents(
 ) {
   const path = COLLECTIONS.STUDENTS;
   return onSnapshot(
-    collection(db, path),
+    collection(getActiveDb(), path),
     (snapshot) => {
       const items: Student[] = [];
       snapshot.forEach((docSnap) => {
@@ -64,7 +64,7 @@ export function subscribeToStudents(
 export async function saveStudentToFirestore(student: Student): Promise<void> {
   const path = `${COLLECTIONS.STUDENTS}/${student.id}`;
   try {
-    await setDoc(doc(db, COLLECTIONS.STUDENTS, student.id), sanitizeForFirestore(student));
+    await setDoc(doc(getActiveDb(), COLLECTIONS.STUDENTS, student.id), sanitizeForFirestore(student));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -76,7 +76,7 @@ export async function saveStudentToFirestore(student: Student): Promise<void> {
 export async function deleteStudentFromFirestore(studentId: string): Promise<void> {
   const path = `${COLLECTIONS.STUDENTS}/${studentId}`;
   try {
-    await deleteDoc(doc(db, COLLECTIONS.STUDENTS, studentId));
+    await deleteDoc(doc(getActiveDb(), COLLECTIONS.STUDENTS, studentId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -88,9 +88,9 @@ export async function deleteStudentFromFirestore(studentId: string): Promise<voi
 export async function bulkDeleteStudentsFromFirestore(studentIds: string[]): Promise<void> {
   const path = COLLECTIONS.STUDENTS;
   try {
-    const batch = writeBatch(db);
+    const batch = writeBatch(getActiveDb());
     studentIds.forEach((id) => {
-      batch.delete(doc(db, COLLECTIONS.STUDENTS, id));
+      batch.delete(doc(getActiveDb(), COLLECTIONS.STUDENTS, id));
     });
     await batch.commit();
   } catch (error) {
@@ -107,13 +107,47 @@ export async function syncAllStudentsToFirestore(students: Student[]): Promise<v
     const CHUNK_SIZE = 400;
     for (let i = 0; i < students.length; i += CHUNK_SIZE) {
       const chunk = students.slice(i, i + CHUNK_SIZE);
-      const batch = writeBatch(db);
+      const batch = writeBatch(getActiveDb());
       chunk.forEach((std) => {
-        const ref = doc(db, COLLECTIONS.STUDENTS, std.id);
+        const ref = doc(getActiveDb(), COLLECTIONS.STUDENTS, std.id);
         batch.set(ref, sanitizeForFirestore(std));
       });
       await batch.commit();
     }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+/**
+ * Replaces all students in Firestore with a clean set, deleting orphaned students from previous schools
+ */
+export async function replaceFirestoreStudents(students: Student[]): Promise<void> {
+  const path = COLLECTIONS.STUDENTS;
+  try {
+    const existingSnap = await getDocs(collection(getActiveDb(), path));
+    const newIdSet = new Set(students.map((s) => s.id));
+    const toDelete: string[] = [];
+
+    existingSnap.forEach((docSnap) => {
+      if (!newIdSet.has(docSnap.id)) {
+        toDelete.push(docSnap.id);
+      }
+    });
+
+    if (toDelete.length > 0) {
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < toDelete.length; i += CHUNK_SIZE) {
+        const chunk = toDelete.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(getActiveDb());
+        chunk.forEach((id) => {
+          batch.delete(doc(getActiveDb(), path, id));
+        });
+        await batch.commit();
+      }
+    }
+
+    await syncAllStudentsToFirestore(students);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -128,9 +162,9 @@ export async function syncAllAttendanceToFirestore(records: AttendanceRecord[]):
     const CHUNK_SIZE = 400;
     for (let i = 0; i < records.length; i += CHUNK_SIZE) {
       const chunk = records.slice(i, i + CHUNK_SIZE);
-      const batch = writeBatch(db);
+      const batch = writeBatch(getActiveDb());
       chunk.forEach((att) => {
-        const ref = doc(db, COLLECTIONS.ATTENDANCE, att.id);
+        const ref = doc(getActiveDb(), COLLECTIONS.ATTENDANCE, att.id);
         batch.set(ref, sanitizeForFirestore(att));
       });
       await batch.commit();
@@ -146,9 +180,9 @@ export async function syncAllAttendanceToFirestore(records: AttendanceRecord[]):
 export async function syncAllTeachersToFirestore(teachers: Teacher[]): Promise<void> {
   const path = COLLECTIONS.TEACHERS;
   try {
-    const batch = writeBatch(db);
+    const batch = writeBatch(getActiveDb());
     teachers.forEach((t) => {
-      const ref = doc(db, COLLECTIONS.TEACHERS, t.id);
+      const ref = doc(getActiveDb(), COLLECTIONS.TEACHERS, t.id);
       batch.set(ref, sanitizeForFirestore(t));
     });
     await batch.commit();
@@ -166,7 +200,7 @@ export function subscribeToAttendance(
 ) {
   const path = COLLECTIONS.ATTENDANCE;
   return onSnapshot(
-    collection(db, path),
+    collection(getActiveDb(), path),
     (snapshot) => {
       const items: AttendanceRecord[] = [];
       snapshot.forEach((docSnap) => {
@@ -187,7 +221,7 @@ export function subscribeToAttendance(
 export async function saveAttendanceToFirestore(record: AttendanceRecord): Promise<void> {
   const path = `${COLLECTIONS.ATTENDANCE}/${record.id}`;
   try {
-    await setDoc(doc(db, COLLECTIONS.ATTENDANCE, record.id), sanitizeForFirestore(record));
+    await setDoc(doc(getActiveDb(), COLLECTIONS.ATTENDANCE, record.id), sanitizeForFirestore(record));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -199,7 +233,7 @@ export async function saveAttendanceToFirestore(record: AttendanceRecord): Promi
 export async function deleteAttendanceFromFirestore(recordId: string): Promise<void> {
   const path = `${COLLECTIONS.ATTENDANCE}/${recordId}`;
   try {
-    await deleteDoc(doc(db, COLLECTIONS.ATTENDANCE, recordId));
+    await deleteDoc(doc(getActiveDb(), COLLECTIONS.ATTENDANCE, recordId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -214,7 +248,7 @@ export function subscribeToTeachers(
 ) {
   const path = COLLECTIONS.TEACHERS;
   return onSnapshot(
-    collection(db, path),
+    collection(getActiveDb(), path),
     (snapshot) => {
       const items: Teacher[] = [];
       snapshot.forEach((docSnap) => {
@@ -235,7 +269,7 @@ export function subscribeToTeachers(
 export async function saveTeacherToFirestore(teacher: Teacher): Promise<void> {
   const path = `${COLLECTIONS.TEACHERS}/${teacher.id}`;
   try {
-    await setDoc(doc(db, COLLECTIONS.TEACHERS, teacher.id), sanitizeForFirestore(teacher));
+    await setDoc(doc(getActiveDb(), COLLECTIONS.TEACHERS, teacher.id), sanitizeForFirestore(teacher));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -247,7 +281,7 @@ export async function saveTeacherToFirestore(teacher: Teacher): Promise<void> {
 export async function deleteTeacherFromFirestore(teacherId: string): Promise<void> {
   const path = `${COLLECTIONS.TEACHERS}/${teacherId}`;
   try {
-    await deleteDoc(doc(db, COLLECTIONS.TEACHERS, teacherId));
+    await deleteDoc(doc(getActiveDb(), COLLECTIONS.TEACHERS, teacherId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -262,7 +296,7 @@ export function subscribeToSettings(
 ) {
   const path = `${COLLECTIONS.SETTINGS}/school`;
   return onSnapshot(
-    doc(db, COLLECTIONS.SETTINGS, 'school'),
+    doc(getActiveDb(), COLLECTIONS.SETTINGS, 'school'),
     (docSnap) => {
       if (docSnap.exists()) {
         onUpdate(docSnap.data() as SystemSettings);
@@ -281,20 +315,34 @@ export function subscribeToSettings(
 export async function saveSettingsToFirestore(settings: SystemSettings): Promise<void> {
   const path = `${COLLECTIONS.SETTINGS}/school`;
   try {
-    await setDoc(doc(db, COLLECTIONS.SETTINGS, 'school'), sanitizeForFirestore(settings));
+    await setDoc(doc(getActiveDb(), COLLECTIONS.SETTINGS, 'school'), sanitizeForFirestore(settings));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
 /**
- * Cloud Sync Snapshots to Firestore
+ * Cloud Sync Snapshots to Firestore (Safe for Firestore 1MB document limit)
  */
 export async function saveCloudSyncToFirestore(payload: CloudSyncPayload): Promise<void> {
   const cleanCode = payload.syncCode.trim().toUpperCase();
   const path = `${COLLECTIONS.CLOUD_SYNC}/${cleanCode}`;
   try {
-    await setDoc(doc(db, COLLECTIONS.CLOUD_SYNC, cleanCode), sanitizeForFirestore(payload));
+    // Strip large base64 strings from single snapshot document to stay well under 1MB Firestore limit
+    const lightweightStudents = (payload.students || []).map((std) => {
+      const c = { ...std };
+      if (typeof c.photo === 'string' && c.photo.length > 1500) {
+        c.photo = '';
+      }
+      return c;
+    });
+
+    const safePayload: CloudSyncPayload = {
+      ...payload,
+      students: lightweightStudents,
+    };
+
+    await setDoc(doc(getActiveDb(), COLLECTIONS.CLOUD_SYNC, cleanCode), sanitizeForFirestore(safePayload));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -308,13 +356,13 @@ export async function fetchCloudSyncFromFirestore(syncCode: string): Promise<Clo
   const path = `${COLLECTIONS.CLOUD_SYNC}/${cleanCode}`;
   try {
     // Direct document fetch first
-    const docSnap = await getDoc(doc(db, COLLECTIONS.CLOUD_SYNC, cleanCode));
+    const docSnap = await getDoc(doc(getActiveDb(), COLLECTIONS.CLOUD_SYNC, cleanCode));
     if (docSnap.exists()) {
       return docSnap.data() as CloudSyncPayload;
     }
 
     // Fallback search across collection
-    const snapshot = await getDocs(collection(db, COLLECTIONS.CLOUD_SYNC));
+    const snapshot = await getDocs(collection(getActiveDb(), COLLECTIONS.CLOUD_SYNC));
     let found: CloudSyncPayload | null = null;
     snapshot.forEach((d) => {
       if (d.id === cleanCode || (d.data() as CloudSyncPayload).syncCode === cleanCode) {
@@ -323,7 +371,50 @@ export async function fetchCloudSyncFromFirestore(syncCode: string): Promise<Clo
     });
     return found;
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+    console.warn('Firestore Operation Notice (fetchCloudSync):', error);
+    return null;
+  }
+}
+
+/**
+ * Direct recovery of all school collections directly from Firestore
+ */
+export async function fetchDatabaseDirectlyFromFirestore(): Promise<{
+  students: Student[];
+  attendanceRecords: AttendanceRecord[];
+  settings?: SystemSettings;
+  teachers: Teacher[];
+} | null> {
+  try {
+    const studentsSnap = await getDocs(collection(getActiveDb(), COLLECTIONS.STUDENTS));
+    const attendanceSnap = await getDocs(collection(getActiveDb(), COLLECTIONS.ATTENDANCE));
+    const teachersSnap = await getDocs(collection(getActiveDb(), COLLECTIONS.TEACHERS));
+    const settingsDoc = await getDoc(doc(getActiveDb(), COLLECTIONS.SETTINGS, 'school'));
+
+    const students: Student[] = [];
+    studentsSnap.forEach((d) => students.push(d.data() as Student));
+
+    const attendanceRecords: AttendanceRecord[] = [];
+    attendanceSnap.forEach((d) => attendanceRecords.push(d.data() as AttendanceRecord));
+
+    const teachers: Teacher[] = [];
+    teachersSnap.forEach((d) => teachers.push(d.data() as Teacher));
+
+    const settings = settingsDoc.exists() ? (settingsDoc.data() as SystemSettings) : undefined;
+
+    if (students.length === 0 && attendanceRecords.length === 0) {
+      return null;
+    }
+
+    return {
+      students,
+      attendanceRecords,
+      settings,
+      teachers,
+    };
+  } catch (err) {
+    console.warn('Direct fetch from Firestore failed:', err);
+    return null;
   }
 }
 
@@ -336,7 +427,7 @@ export function subscribeToLeaves(
 ) {
   const path = COLLECTIONS.LEAVES;
   return onSnapshot(
-    collection(db, path),
+    collection(getActiveDb(), path),
     (snapshot) => {
       const items: ScheduledLeave[] = [];
       snapshot.forEach((docSnap) => {
@@ -357,7 +448,7 @@ export function subscribeToLeaves(
 export async function saveLeaveToFirestore(leave: ScheduledLeave): Promise<void> {
   const path = `${COLLECTIONS.LEAVES}/${leave.id}`;
   try {
-    await setDoc(doc(db, COLLECTIONS.LEAVES, leave.id), sanitizeForFirestore(leave));
+    await setDoc(doc(getActiveDb(), COLLECTIONS.LEAVES, leave.id), sanitizeForFirestore(leave));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -369,7 +460,7 @@ export async function saveLeaveToFirestore(leave: ScheduledLeave): Promise<void>
 export async function deleteLeaveFromFirestore(leaveId: string): Promise<void> {
   const path = `${COLLECTIONS.LEAVES}/${leaveId}`;
   try {
-    await deleteDoc(doc(db, COLLECTIONS.LEAVES, leaveId));
+    await deleteDoc(doc(getActiveDb(), COLLECTIONS.LEAVES, leaveId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -384,7 +475,7 @@ export function subscribeToBehaviorLogs(
 ) {
   const path = COLLECTIONS.BEHAVIOR_LOGS;
   return onSnapshot(
-    collection(db, path),
+    collection(getActiveDb(), path),
     (snapshot) => {
       const items: BehaviorLog[] = [];
       snapshot.forEach((docSnap) => {
@@ -405,7 +496,7 @@ export function subscribeToBehaviorLogs(
 export async function saveBehaviorLogToFirestore(log: BehaviorLog): Promise<void> {
   const path = `${COLLECTIONS.BEHAVIOR_LOGS}/${log.id}`;
   try {
-    await setDoc(doc(db, COLLECTIONS.BEHAVIOR_LOGS, log.id), sanitizeForFirestore(log));
+    await setDoc(doc(getActiveDb(), COLLECTIONS.BEHAVIOR_LOGS, log.id), sanitizeForFirestore(log));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -417,7 +508,7 @@ export async function saveBehaviorLogToFirestore(log: BehaviorLog): Promise<void
 export async function deleteBehaviorLogFromFirestore(logId: string): Promise<void> {
   const path = `${COLLECTIONS.BEHAVIOR_LOGS}/${logId}`;
   try {
-    await deleteDoc(doc(db, COLLECTIONS.BEHAVIOR_LOGS, logId));
+    await deleteDoc(doc(getActiveDb(), COLLECTIONS.BEHAVIOR_LOGS, logId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -433,19 +524,20 @@ export async function seedInitialFirestoreDataIfEmpty(
   initialAttendance: AttendanceRecord[]
 ): Promise<void> {
   try {
-    const studentsSnap = await getDocs(collection(db, COLLECTIONS.STUDENTS));
-    if (studentsSnap.empty) {
-      console.log('Seeding initial students to Firestore...');
-      const batch = writeBatch(db);
+    const activeDb = getActiveDb();
+    const settingsSnap = await getDoc(doc(activeDb, COLLECTIONS.SETTINGS, 'school'));
+    if (!settingsSnap.exists()) {
+      console.log('Seeding initial database structure to Firestore...');
+      const batch = writeBatch(activeDb);
       initialStudents.forEach((std) => {
-        batch.set(doc(db, COLLECTIONS.STUDENTS, std.id), std);
+        batch.set(doc(activeDb, COLLECTIONS.STUDENTS, std.id), sanitizeForFirestore(std));
       });
       initialTeachers.forEach((tch) => {
-        batch.set(doc(db, COLLECTIONS.TEACHERS, tch.id), tch);
+        batch.set(doc(activeDb, COLLECTIONS.TEACHERS, tch.id), sanitizeForFirestore(tch));
       });
-      batch.set(doc(db, COLLECTIONS.SETTINGS, 'school'), defaultSettings);
+      batch.set(doc(activeDb, COLLECTIONS.SETTINGS, 'school'), sanitizeForFirestore(defaultSettings));
       initialAttendance.forEach((att) => {
-        batch.set(doc(db, COLLECTIONS.ATTENDANCE, att.id), att);
+        batch.set(doc(activeDb, COLLECTIONS.ATTENDANCE, att.id), sanitizeForFirestore(att));
       });
       await batch.commit();
       console.log('Initial Firestore database seeded successfully!');
@@ -454,4 +546,85 @@ export async function seedInitialFirestoreDataIfEmpty(
     console.warn('Could not check or seed Firestore (running in offline/local fallback mode):', error);
   }
 }
+
+/**
+ * Fully synchronizes all current local school datasets to the active Firestore database.
+ * Ideal for when a customer switches to their own BYO Firebase database.
+ */
+export async function syncAllCurrentDataToCustomFirestore(data: {
+  students: Student[];
+  teachers: Teacher[];
+  settings: SystemSettings;
+  attendanceRecords: AttendanceRecord[];
+  leaves?: ScheduledLeave[];
+  behaviorLogs?: BehaviorLog[];
+}): Promise<{ success: boolean; error?: string }> {
+  try {
+    const currentDb = getActiveDb();
+
+    // 1. Settings
+    if (data.settings) {
+      await setDoc(doc(currentDb, COLLECTIONS.SETTINGS, 'school'), sanitizeForFirestore(data.settings));
+    }
+
+    // 2. Teachers
+    if (data.teachers && data.teachers.length > 0) {
+      const batchT = writeBatch(currentDb);
+      data.teachers.forEach((t) => {
+        batchT.set(doc(currentDb, COLLECTIONS.TEACHERS, t.id), sanitizeForFirestore(t));
+      });
+      await batchT.commit();
+    }
+
+    // 3. Students (in chunks of 400)
+    if (data.students && data.students.length > 0) {
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < data.students.length; i += CHUNK_SIZE) {
+        const chunk = data.students.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(currentDb);
+        chunk.forEach((std) => {
+          batch.set(doc(currentDb, COLLECTIONS.STUDENTS, std.id), sanitizeForFirestore(std));
+        });
+        await batch.commit();
+      }
+    }
+
+    // 4. Attendance Records (in chunks of 400)
+    if (data.attendanceRecords && data.attendanceRecords.length > 0) {
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < data.attendanceRecords.length; i += CHUNK_SIZE) {
+        const chunk = data.attendanceRecords.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(currentDb);
+        chunk.forEach((att) => {
+          batch.set(doc(currentDb, COLLECTIONS.ATTENDANCE, att.id), sanitizeForFirestore(att));
+        });
+        await batch.commit();
+      }
+    }
+
+    // 5. Leaves
+    if (data.leaves && data.leaves.length > 0) {
+      const batchL = writeBatch(currentDb);
+      data.leaves.forEach((l) => {
+        batchL.set(doc(currentDb, COLLECTIONS.LEAVES, l.id), sanitizeForFirestore(l));
+      });
+      await batchL.commit();
+    }
+
+    // 6. Behavior logs
+    if (data.behaviorLogs && data.behaviorLogs.length > 0) {
+      const batchB = writeBatch(currentDb);
+      data.behaviorLogs.forEach((b) => {
+        batchB.set(doc(currentDb, COLLECTIONS.BEHAVIOR_LOGS, b.id), sanitizeForFirestore(b));
+      });
+      await batchB.commit();
+    }
+
+    return { success: true };
+  } catch (err: any) {
+    console.error('Failed to sync all data to custom Firestore:', err);
+    return { success: false, error: err?.message || String(err) };
+  }
+}
+
 

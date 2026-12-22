@@ -9,6 +9,7 @@ import { AutoAbsenteeModal } from './AutoAbsenteeModal';
 import { ScheduledLeaveModal } from './ScheduledLeaveModal';
 import { StudentBehaviorModal } from './StudentBehaviorModal';
 import { EditAttendanceModal } from './EditAttendanceModal';
+import { StudentDemographicPrintModal } from './StudentDemographicPrintModal';
 
 interface DashboardTabProps {
   students: Student[];
@@ -97,6 +98,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   const [isAutoAbsenteeOpen, setIsAutoAbsenteeOpen] = useState(false);
   const [isScheduledLeaveOpen, setIsScheduledLeaveOpen] = useState(false);
   const [isStudentBehaviorOpen, setIsStudentBehaviorOpen] = useState(false);
+  const [isDemographicModalOpen, setIsDemographicModalOpen] = useState(false);
 
   // Manual Attendance Form State
   const [manualStudentId, setManualStudentId] = useState('');
@@ -806,6 +808,15 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               <i className="fa-solid fa-print"></i>
               <span>Cetak / Print</span>
             </button>
+
+            <button
+              onClick={() => setIsDemographicModalOpen(true)}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-bold rounded-xl transition-all shadow-xs cursor-pointer"
+              title="Cetak Data Siswa Berdasarkan Umur & Agama (Permintaan Data Kedinasan / Kemenag / Sekolah)"
+            >
+              <i className="fa-solid fa-file-invoice"></i>
+              <span>Cetak Data Umur & Agama</span>
+            </button>
           </div>
         </div>
 
@@ -1384,6 +1395,13 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             );
           })}
         </div>
+
+        {teachers.filter((t) => t.role !== 'admin' && t.teacherType !== 'admin').length === 0 && (
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-dashed border-slate-300 dark:border-slate-700 text-center text-xs text-slate-500 dark:text-slate-400">
+            <i className="fa-solid fa-user-plus mr-1.5 text-indigo-500"></i>
+            Belum ada akun <strong>Wali Kelas</strong> atau <strong>Guru Mapel</strong> yang ditambahkan. Silakan tambahkan melalui menu <strong>Kelola Akun Guru</strong> di sidebar.
+          </div>
+        )}
       </div>
 
       {/* 7-Day Attendance Trend Visualizer (Recharts) */}
@@ -2132,6 +2150,18 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             setEditingRecord(null);
           }}
           onClose={() => setEditingRecord(null)}
+        />
+      )}
+
+      {/* 5. Modal Cetak Data Siswa Berdasarkan Umur & Agama (Permintaan Data) */}
+      {isDemographicModalOpen && (
+        <StudentDemographicPrintModal
+          students={students}
+          settings={settings}
+          currentTeacher={currentTeacher}
+          teachers={teachers}
+          defaultClass={isWaliKelas && myHomeroom ? myHomeroom : selectedClass !== 'Semua' ? selectedClass : 'Semua'}
+          onClose={() => setIsDemographicModalOpen(false)}
         />
       )}
     </div>

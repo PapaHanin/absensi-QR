@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { Teacher, SystemSettings } from '../types';
 import { HeadmasterBarcode, HEADMASTER_DEFAULT_BARCODE_DATA_URI } from '../utils/headmasterBarcode';
+import { validatePinFormat } from '../utils/pinAuth';
 
 interface AdminProfileModalProps {
   currentTeacher: Teacher;
   settings: SystemSettings;
-  onUpdateTeacher: (updated: Teacher) => void;
+  onUpdateTeacher: (updated: Teacher, newRawPin?: string) => Promise<void> | void;
   onUpdateSettings: (updated: SystemSettings) => void;
   onClose: () => void;
 }
@@ -49,18 +50,41 @@ export const AdminProfileModal: React.FC<AdminProfileModalProps> = ({
   const [cardValidityYear, setCardValidityYear] = useState(settings.cardValidityYear || '2026');
   const [cardProgramName, setCardProgramName] = useState(settings.cardProgramName || 'REGULER');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  // Optional Admin PIN / Password change state
+  const [newPin, setNewPin] = useState('');
+  const [confirmNewPin, setConfirmNewPin] = useState('');
+  const [showNewPin, setShowNewPin] = useState(false);
+  const [pinError, setPinError] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setPinError('');
     if (!name.trim() || !email.trim()) return;
 
+    const cleanNewPin = newPin.trim();
+    if (cleanNewPin) {
+      const err = validatePinFormat(cleanNewPin);
+      if (err) {
+        setPinError(err);
+        return;
+      }
+      if (cleanNewPin !== confirmNewPin.trim()) {
+        setPinError('Konfirmasi PIN / Password baru tidak sama.');
+        return;
+      }
+    }
+
     // Update current admin profile
-    onUpdateTeacher({
-      ...currentTeacher,
-      name: name.trim(),
-      nip: nip.trim(),
-      email: email.trim().toLowerCase(),
-      subject: subject.trim() || 'Administrator Sekolah',
-    });
+    await onUpdateTeacher(
+      {
+        ...currentTeacher,
+        name: name.trim(),
+        nip: nip.trim(),
+        email: email.trim().toLowerCase(),
+        subject: subject.trim() || 'Administrator Sekolah',
+      },
+      cleanNewPin || undefined
+    );
 
     // Update School Settings
     onUpdateSettings({
@@ -177,6 +201,53 @@ export const AdminProfileModal: React.FC<AdminProfileModalProps> = ({
                   onChange={(e) => setSubject(e.target.value)}
                   className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:border-indigo-500"
                 />
+              </div>
+
+              <div className="sm:col-span-2 bg-white/90 border border-amber-200 rounded-xl p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-[11px] font-bold text-amber-950">
+                    <i className="fa-solid fa-key text-amber-600 mr-1"></i>
+                    Ubah PIN / Password Login Admin (Opsional)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPin(!showNewPin)}
+                    className="text-[10px] font-bold text-amber-700 hover:text-amber-900 cursor-pointer"
+                  >
+                    <i className={`fa-solid ${showNewPin ? 'fa-eye-slash' : 'fa-eye'} mr-1`}></i>
+                    {showNewPin ? 'Sembunyikan' : 'Tampilkan'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    type={showNewPin ? 'text' : 'password'}
+                    placeholder="PIN baru (kosongkan jika tidak diubah)"
+                    value={newPin}
+                    onChange={(e) => {
+                      setNewPin(e.target.value);
+                      if (pinError) setPinError('');
+                    }}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono font-semibold focus:outline-none focus:border-amber-500"
+                  />
+                  <input
+                    type={showNewPin ? 'text' : 'password'}
+                    placeholder="Ulangi PIN baru"
+                    value={confirmNewPin}
+                    onChange={(e) => {
+                      setConfirmNewPin(e.target.value);
+                      if (pinError) setPinError('');
+                    }}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono font-semibold focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+
+                {pinError && (
+                  <p className="text-[11px] font-bold text-rose-600 flex items-center gap-1">
+                    <i className="fa-solid fa-circle-exclamation"></i>
+                    <span>{pinError}</span>
+                  </p>
+                )}
               </div>
             </div>
           </div>

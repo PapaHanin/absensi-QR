@@ -1,12 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { Teacher, TeacherType } from '../types';
-import { SD_CLASSES } from '../data/initialData';
+import { generateRandomPin, validatePinFormat } from '../utils/pinAuth';
 
 interface TeacherManagementModalProps {
   teachers: Teacher[];
   currentTeacher: Teacher | null;
-  onAddTeacher: (teacher: Omit<Teacher, 'id'>) => void;
-  onUpdateTeacher: (teacher: Teacher) => void;
+  onAddTeacher: (teacher: Omit<Teacher, 'id'>, rawPin?: string) => Promise<void> | void;
+  onUpdateTeacher: (teacher: Teacher, newRawPin?: string) => Promise<void> | void;
   onDeleteTeacher: (id: string) => void;
   onClose: () => void;
 }
@@ -26,6 +26,9 @@ export const TeacherManagementModal: React.FC<TeacherManagementModalProps> = ({
   const [subject, setSubject] = useState('');
   const [teacherType, setTeacherType] = useState<TeacherType>('wali_kelas');
   const [homeroomClass, setHomeroomClass] = useState<string>('Kelas 1');
+  const [pinInput, setPinInput] = useState('');
+  const [showPin, setShowPin] = useState(false);
+  const [formError, setFormError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [teacherToDelete, setTeacherToDelete] = useState<Teacher | null>(null);
 
@@ -49,6 +52,9 @@ export const TeacherManagementModal: React.FC<TeacherManagementModalProps> = ({
     setSubject(teacher.subject);
     setTeacherType(teacher.teacherType || (teacher.role === 'admin' ? 'admin' : (teacher.homeroomClass ? 'wali_kelas' : 'guru_mapel')));
     setHomeroomClass(teacher.homeroomClass || 'Kelas 1');
+    setPinInput('');
+    setShowPin(false);
+    setFormError('');
   };
 
   const handleCancelEdit = () => {
@@ -59,45 +65,75 @@ export const TeacherManagementModal: React.FC<TeacherManagementModalProps> = ({
     setSubject('');
     setTeacherType('wali_kelas');
     setHomeroomClass('Kelas 1');
+    setPinInput('');
+    setShowPin(false);
+    setFormError('');
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError('');
     if (!name.trim() || !email.trim() || !subject.trim()) return;
+
+    const editingTarget = editingTeacherId ? teachers.find((t) => t.id === editingTeacherId) : null;
+    const cleanPin = pinInput.trim();
+
+    if (!editingTeacherId) {
+      // New teacher requires a PIN
+      const pinErr = validatePinFormat(cleanPin);
+      if (pinErr) {
+        setFormError(pinErr);
+        return;
+      }
+    } else if (cleanPin) {
+      // Updating PIN if entered
+      const pinErr = validatePinFormat(cleanPin);
+      if (pinErr) {
+        setFormError(pinErr);
+        return;
+      }
+    }
 
     const computedRole = teacherType === 'admin' ? 'admin' : 'guru';
     const computedHomeroomClass = teacherType === 'wali_kelas' ? homeroomClass : undefined;
 
-    if (editingTeacherId) {
-      // Update existing teacher / admin
-      onUpdateTeacher({
-        id: editingTeacherId,
-        name: name.trim(),
-        nip: nip.trim(),
-        email: email.trim().toLowerCase(),
-        subject: subject.trim(),
-        role: computedRole,
-        teacherType,
-        homeroomClass: computedHomeroomClass,
-      });
+    if (editingTeacherId && editingTarget) {
+      await onUpdateTeacher(
+        {
+          ...editingTarget,
+          id: editingTeacherId,
+          name: name.trim(),
+          nip: nip.trim(),
+          email: email.trim().toLowerCase(),
+          subject: subject.trim(),
+          role: computedRole,
+          teacherType,
+          homeroomClass: computedHomeroomClass,
+        },
+        cleanPin || undefined
+      );
       handleCancelEdit();
     } else {
-      // Add new teacher
-      onAddTeacher({
-        name: name.trim(),
-        nip: nip.trim(),
-        email: email.trim().toLowerCase(),
-        subject: subject.trim(),
-        role: computedRole,
-        teacherType,
-        homeroomClass: computedHomeroomClass,
-      });
+      await onAddTeacher(
+        {
+          name: name.trim(),
+          nip: nip.trim(),
+          email: email.trim().toLowerCase(),
+          subject: subject.trim(),
+          role: computedRole,
+          teacherType,
+          homeroomClass: computedHomeroomClass,
+        },
+        cleanPin
+      );
       setName('');
       setNip('');
       setEmail('');
       setSubject('');
       setTeacherType('wali_kelas');
       setHomeroomClass('Kelas 1');
+      setPinInput('');
+      setShowPin(false);
     }
   };
 
@@ -348,6 +384,67 @@ export const TeacherManagementModal: React.FC<TeacherManagementModalProps> = ({
                 </select>
               </div>
             )}
+
+            {/* PIN / Password Login Assignment by Admin */}
+            <div className="sm:col-span-2 bg-white border border-indigo-200/80 rounded-xl p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-[11px] font-bold text-slate-800">
+                  <i className="fa-solid fa-key text-indigo-600 mr-1"></i>
+                  {editingTeacherId
+                    ? 'Ubah PIN / Password Login (Opsional)'
+                    : 'PIN / Password Login Guru'}
+                  {!editingTeacherId && <span className="text-rose-500 ml-0.5">*</span>}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinInput(generateRandomPin(6));
+                    setShowPin(true);
+                    setFormError('');
+                  }}
+                  className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 cursor-pointer transition-colors"
+                >
+                  <i className="fa-solid fa-dice mr-1"></i>
+                  Buat PIN Acak 6 Digit
+                </button>
+              </div>
+              <div className="relative">
+                <input
+                  type={showPin ? 'text' : 'password'}
+                  required={!editingTeacherId}
+                  placeholder={
+                    editingTeacherId
+                      ? 'Kosongkan jika tetap menggunakan PIN yang lama'
+                      : 'Minimal 4 angka/karakter (misal: 482910)'
+                  }
+                  value={pinInput}
+                  onChange={(e) => {
+                    setPinInput(e.target.value);
+                    if (formError) setFormError('');
+                  }}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-3 pr-10 py-2 text-xs font-mono font-bold text-slate-800 focus:outline-none focus:border-indigo-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPin(!showPin)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  tabIndex={-1}
+                >
+                  <i className={`fa-solid ${showPin ? 'fa-eye-slash' : 'fa-eye'} text-xs`}></i>
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-500 leading-tight">
+                {editingTeacherId
+                  ? 'Jika diisi, PIN lama guru ini akan diganti dan guru wajib login ulang dengan PIN baru.'
+                  : 'Catat & bagikan PIN ini kepada guru bersangkutan agar bisa login ke aplikasi.'}
+              </p>
+              {formError && (
+                <p className="text-[11px] font-bold text-rose-600 flex items-center gap-1">
+                  <i className="fa-solid fa-circle-exclamation"></i>
+                  <span>{formError}</span>
+                </p>
+              )}
+            </div>
           </div>
 
           {/* Info Banner Hak Akses */}
@@ -478,6 +575,17 @@ export const TeacherManagementModal: React.FC<TeacherManagementModalProps> = ({
                             <span className="text-[10px] bg-slate-100 text-slate-700 border border-slate-200 px-2 py-0.5 rounded-full font-medium flex items-center gap-1">
                               <i className="fa-solid fa-book-open text-slate-500 text-[9px]"></i>
                               Guru Mapel: {t.subject}
+                            </span>
+                          )}
+                          {t.pinHash ? (
+                            <span className="text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full font-bold flex items-center gap-1">
+                              <i className="fa-solid fa-lock text-[9px]"></i>
+                              PIN Aktif
+                            </span>
+                          ) : (
+                            <span className="text-[10px] bg-amber-50 text-amber-700 border border-amber-200 px-2 py-0.5 rounded-full font-bold flex items-center gap-1">
+                              <i className="fa-solid fa-triangle-exclamation text-[9px]"></i>
+                              Belum Ada PIN
                             </span>
                           )}
                         </div>

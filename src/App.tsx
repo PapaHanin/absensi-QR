@@ -13,6 +13,7 @@ import {
 import {
   INITIAL_STUDENTS,
   INITIAL_TEACHERS,
+  DUMMY_TEACHER_IDS,
   DEFAULT_SETTINGS,
   getTodayDateString,
   generateInitialAttendance,
@@ -31,7 +32,12 @@ import { CloudSyncModal } from './components/CloudSyncModal';
 import { DapodikAnnouncementModal, CURRENT_ANNOUNCEMENT_VERSION } from './components/DapodikAnnouncementModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { testFirestoreConnection } from './firebase';
+import {
+  testFirestoreConnection,
+  isUsingCustomFirebase,
+  getActiveFirebaseProject,
+  onFirebaseChange,
+} from './firebase';
 import {
   subscribeToStudents,
   subscribeToAttendance,
@@ -43,10 +49,12 @@ import {
   deleteStudentFromFirestore,
   bulkDeleteStudentsFromFirestore,
   syncAllStudentsToFirestore,
+  replaceFirestoreStudents,
   saveAttendanceToFirestore,
   deleteAttendanceFromFirestore,
   saveTeacherToFirestore,
   deleteTeacherFromFirestore,
+  syncAllTeachersToFirestore,
   saveSettingsToFirestore,
   saveLeaveToFirestore,
   deleteLeaveFromFirestore,
@@ -56,13 +64,14 @@ import {
 } from './services/firestoreService';
 import { safeSetItem, safeGetItem, safeRemoveItem, cleanStaleLocalStorage } from './utils/storage';
 import { isHomeroomClassMatch, resolveRecordTeacher } from './utils/classUtils';
+import { hashTeacherPin } from './utils/pinAuth';
 
 const LOCAL_STORAGE_KEYS = {
   STUDENTS: 'absensi_siswa_students_v2',
   ATTENDANCE: 'absensi_siswa_attendance_v2',
   SETTINGS: 'absensi_siswa_settings_v1',
   TEACHERS: 'absensi_siswa_teachers_v2',
-  CURRENT_TEACHER: 'absensi_siswa_current_teacher_v2',
+  CURRENT_TEACHER: 'absensi_siswa_session_v3',
   LEAVES: 'absensi_siswa_leaves_v1',
   BEHAVIOR_LOGS: 'absensi_siswa_behavior_logs_v1',
 };
@@ -74,6 +83,7 @@ export default function App() {
   // Run cleanup once on startup to remove legacy keys and reclaim quota space
   useEffect(() => {
     cleanStaleLocalStorage();
+    safeRemoveItem('absensi_siswa_current_teacher_v2');
   }, []);
 
   // Settings state with safe JSON parse
@@ -143,9 +153,7 @@ export default function App() {
       if (!saved) return INITIAL_TEACHERS;
 
       const parsed: Teacher[] = JSON.parse(saved);
-      const filtered = parsed.filter(
-        (t) => !['tch-1', 'tch-2', 'tch-3', 'tch-4', 'tch-5', 'tch-6', 'tch-7', 'tch-8'].includes(t.id)
-      );
+      const filtered = parsed.filter((t) => !DUMMY_TEACHER_IDS.includes(t.id));
 
       if (filtered.length === 0) return INITIAL_TEACHERS;
 
@@ -183,18 +191,25 @@ export default function App() {
     }
   });
 
-  // Currently logged-in Teacher (defaults to admin MOH. FADLI if not explicitly logged in)
+  // Currently logged-in Teacher (NEVER auto-login; requires valid PIN-protected session)
   const [currentTeacher, setCurrentTeacher] = useState<Teacher | null>(() => {
     try {
       const saved = safeGetItem(LOCAL_STORAGE_KEYS.CURRENT_TEACHER);
       if (saved) {
         const parsed: Teacher = JSON.parse(saved);
-        if (parsed && parsed.id) return parsed;
+        if (
+          parsed &&
+          parsed.id &&
+          !DUMMY_TEACHER_IDS.includes(parsed.id) &&
+          Boolean(parsed.pinHash)
+        ) {
+          return parsed;
+        }
       }
-      return INITIAL_TEACHERS[0] || null;
+      return null;
     } catch (e) {
-      console.warn('Failed to parse current teacher from localStorage:', e);
-      return INITIAL_TEACHERS[0] || null;
+      console.warn('Failed to parse current teacher session from localStorage:', e);
+      return null;
     }
   });
 
@@ -247,6 +262,23 @@ export default function App() {
     setIsDarkMode((prev) => !prev);
   };
 
+  // Custom BYO Firebase Cloud state & live project indicator
+  const [isCustomCloud, setIsCustomCloud] = useState<boolean>(() => isUsingCustomFirebase());
+  const [cloudProjectName, setCloudProjectName] = useState<string>(() => getActiveFirebaseProject().projectId);
+  const [firebaseInstanceId, setFirebaseInstanceId] = useState<number>(0);
+  const [isCheckingCloudAuth, setIsCheckingCloudAuth] = useState<boolean>(true);
+  const [isCloudConnected, setIsCloudConnected] = useState<boolean>(false);
+
+  // Subscribe to dynamic Firebase app swaps (e.g. user toggles custom BYO database or resets to default)
+  useEffect(() => {
+    const unsub = onFirebaseChange((_newDb, isCustom) => {
+      setIsCustomCloud(isCustom);
+      setCloudProjectName(getActiveFirebaseProject().projectId);
+      setFirebaseInstanceId((prev) => prev + 1);
+    });
+    return () => unsub();
+  }, []);
+
   // Navigation & Date
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
@@ -266,6 +298,38 @@ export default function App() {
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  // Validate active session against authoritative teachers list (revokes access if deleted or PIN updated)
+  useEffect(() => {
+    if (!currentTeacher) return;
+    const matched = teachers.find((t) => t.id === currentTeacher.id);
+    if (!matched) {
+      setCurrentTeacher(null);
+      safeRemoveItem(LOCAL_STORAGE_KEYS.CURRENT_TEACHER);
+      return;
+    }
+    if (!matched.pinHash || matched.pinHash !== currentTeacher.pinHash) {
+      setCurrentTeacher(null);
+      safeRemoveItem(LOCAL_STORAGE_KEYS.CURRENT_TEACHER);
+      addToast(
+        'Sesi Berakhir',
+        'PIN akun ini telah diperbarui oleh Administrator. Silakan login ulang dengan PIN baru.',
+        'warning'
+      );
+      return;
+    }
+    if (
+      matched.name !== currentTeacher.name ||
+      matched.email !== currentTeacher.email ||
+      matched.role !== currentTeacher.role ||
+      matched.teacherType !== currentTeacher.teacherType ||
+      matched.homeroomClass !== currentTeacher.homeroomClass ||
+      matched.subject !== currentTeacher.subject ||
+      matched.nip !== currentTeacher.nip
+    ) {
+      setCurrentTeacher(matched);
+    }
+  }, [teachers, currentTeacher, addToast]);
 
   const handleCloseAnnouncement = useCallback((dontShowAgain: boolean) => {
     setIsAnnouncementOpen(false);
@@ -321,23 +385,121 @@ export default function App() {
     }
   }, [currentTeacher]);
 
-  // Real-time Firestore synchronization & Initial Connection
+  // Keep latest refs so attendance resolver always reads current state without re-subscribing listeners
+  const teachersRef = useRef(teachers);
+  const studentsRef = useRef(students);
+  const currentTeacherRef = useRef(currentTeacher);
+
   useEffect(() => {
-    testFirestoreConnection().catch((err) => {
-      console.warn('Firestore connection notice:', err);
-    });
+    teachersRef.current = teachers;
+  }, [teachers]);
 
-    // Seed initial data to Firestore if completely empty
-    seedInitialFirestoreDataIfEmpty(
-      INITIAL_STUDENTS,
-      INITIAL_TEACHERS,
-      DEFAULT_SETTINGS,
-      generateInitialAttendance(todayStr)
-    ).catch((err) => {
-      console.warn('Firestore initial data check notice:', err);
-    });
+  useEffect(() => {
+    studentsRef.current = students;
+  }, [students]);
 
-    // Subscribe to Firestore collections in real-time
+  useEffect(() => {
+    currentTeacherRef.current = currentTeacher;
+  }, [currentTeacher]);
+
+  // Retry cloud connection automatically when browser returns online while disconnected
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => {
+      if (!isCloudConnected) {
+        setFirebaseInstanceId((prev) => prev + 1);
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [isCloudConnected]);
+
+  // Phase 1: Validate Firestore connectivity BEFORE attaching onSnapshot listeners (prevents StrictMode/WatchStream ca9 race)
+  // Subscribes only to teachers (PIN auth) and school settings until authenticated
+  useEffect(() => {
+    let isCancelled = false;
+    let unsubTeachers: (() => void) | undefined;
+    let unsubSettings: (() => void) | undefined;
+
+    const initCloudConnectionAndAuth = async () => {
+      setIsCheckingCloudAuth(true);
+      setIsCloudConnected(false);
+
+      try {
+        const isConnected = await testFirestoreConnection();
+        if (isCancelled) return;
+
+        if (!isConnected) {
+          setIsCloudConnected(false);
+          setIsCheckingCloudAuth(false);
+          return;
+        }
+
+        try {
+          await seedInitialFirestoreDataIfEmpty(
+            INITIAL_STUDENTS,
+            INITIAL_TEACHERS,
+            DEFAULT_SETTINGS,
+            generateInitialAttendance(todayStr)
+          );
+        } catch (seedErr) {
+          console.warn('Firestore initial seed notice:', seedErr);
+        }
+
+        if (isCancelled) return;
+
+        setIsCloudConnected(true);
+
+        unsubTeachers = subscribeToTeachers(
+          (fsTeachers) => {
+            if (isCancelled) return;
+            if (fsTeachers && fsTeachers.length > 0) {
+              const dummyFound = fsTeachers.filter((t) => DUMMY_TEACHER_IDS.includes(t.id));
+              if (dummyFound.length > 0) {
+                dummyFound.forEach((d) => {
+                  deleteTeacherFromFirestore(d.id).catch(() => {});
+                });
+              }
+              const cleanTeachers = fsTeachers.filter((t) => !DUMMY_TEACHER_IDS.includes(t.id));
+              setTeachers(cleanTeachers.length > 0 ? cleanTeachers : INITIAL_TEACHERS);
+            }
+            setIsCheckingCloudAuth(false);
+          },
+          () => {
+            if (!isCancelled) setIsCheckingCloudAuth(false);
+          }
+        );
+
+        unsubSettings = subscribeToSettings((fsSettings) => {
+          if (isCancelled) return;
+          if (fsSettings && fsSettings.schoolName) {
+            setSettings(fsSettings);
+          }
+        });
+      } catch (err) {
+        console.warn('Firestore connection notice:', err);
+        if (!isCancelled) {
+          setIsCloudConnected(false);
+          setIsCheckingCloudAuth(false);
+        }
+      }
+    };
+
+    initCloudConnectionAndAuth();
+
+    return () => {
+      isCancelled = true;
+      if (unsubTeachers) unsubTeachers();
+      if (unsubSettings) unsubSettings();
+    };
+  }, [todayStr, firebaseInstanceId]);
+
+  const isAuthenticated = Boolean(currentTeacher);
+
+  // Phase 2: Real-time sync for students, attendance, leaves & behavior logs ONLY after PIN login succeeds
+  useEffect(() => {
+    if (!isAuthenticated || !isCloudConnected) return;
+
     const unsubStudents = subscribeToStudents((fsStudents) => {
       if (fsStudents && fsStudents.length > 0) {
         setStudents(fsStudents);
@@ -355,7 +517,12 @@ export default function App() {
             raw === 'wali kelas / sistem' ||
             raw === 'sistem'
           ) {
-            const resolved = resolveRecordTeacher(r, teachers, students, currentTeacher);
+            const resolved = resolveRecordTeacher(
+              r,
+              teachersRef.current,
+              studentsRef.current,
+              currentTeacherRef.current
+            );
             return {
               ...r,
               teacherName: resolved.name,
@@ -366,18 +533,6 @@ export default function App() {
           return r;
         });
         setAttendanceRecords(enriched);
-      }
-    });
-
-    const unsubTeachers = subscribeToTeachers((fsTeachers) => {
-      if (fsTeachers && fsTeachers.length > 0) {
-        setTeachers(fsTeachers);
-      }
-    });
-
-    const unsubSettings = subscribeToSettings((fsSettings) => {
-      if (fsSettings && fsSettings.schoolName) {
-        setSettings(fsSettings);
       }
     });
 
@@ -396,12 +551,10 @@ export default function App() {
     return () => {
       unsubStudents();
       unsubAttendance();
-      unsubTeachers();
-      unsubSettings();
       unsubLeaves();
       unsubBehavior();
     };
-  }, [todayStr]);
+  }, [isAuthenticated, isCloudConnected, firebaseInstanceId]);
 
   // Update Settings in State and Firestore
   const handleUpdateSettings = useCallback(
@@ -413,6 +566,38 @@ export default function App() {
     },
     []
   );
+
+  // First-Run Admin PIN Setup Handler
+  const handleSetupAdminPin = async (
+    adminTeacher: Teacher,
+    newPin: string,
+    newAdminEmail?: string
+  ) => {
+    const pinHash = await hashTeacherPin(newPin, adminTeacher.id);
+    const updatedAdmin: Teacher = {
+      ...adminTeacher,
+      email: newAdminEmail ? newAdminEmail.trim().toLowerCase() : adminTeacher.email,
+      pinHash,
+      pinUpdatedAt: new Date().toISOString(),
+    };
+
+    setTeachers((prev) => {
+      const exists = prev.some((t) => t.id === updatedAdmin.id);
+      return exists
+        ? prev.map((t) => (t.id === updatedAdmin.id ? updatedAdmin : t))
+        : [updatedAdmin, ...prev];
+    });
+    setCurrentTeacher(updatedAdmin);
+    setIsLoginModalOpen(false);
+    saveTeacherToFirestore(updatedAdmin).catch((err) =>
+      console.warn('Failed to save admin PIN to Firestore:', err)
+    );
+    addToast(
+      'Keamanan Aktif',
+      `PIN Administrator untuk ${updatedAdmin.name} berhasil diaktifkan.`,
+      'success'
+    );
+  };
 
   // Teacher Login Handler
   const handleTeacherLogin = (teacher: Teacher) => {
@@ -434,37 +619,59 @@ export default function App() {
   };
 
   // Add Teacher Handler (by Admin)
-  const handleAddTeacher = (newTeacherData: Omit<Teacher, 'id'>) => {
+  const handleAddTeacher = async (newTeacherData: Omit<Teacher, 'id'>, rawPin?: string) => {
     const exists = teachers.some((t) => t.email.toLowerCase() === newTeacherData.email.toLowerCase());
     if (exists) {
       addToast('Email Terdaftar', `Email ${newTeacherData.email} sudah terdaftar!`, 'error');
       return;
     }
 
+    const newId = `tch-${Date.now()}`;
+    const cleanPin = rawPin?.trim();
+    const pinHash = cleanPin ? await hashTeacherPin(cleanPin, newId) : newTeacherData.pinHash;
+
     const newTeacher: Teacher = {
       ...newTeacherData,
-      id: `tch-${Date.now()}`,
+      id: newId,
+      ...(pinHash ? { pinHash, pinUpdatedAt: new Date().toISOString() } : {}),
     };
 
     setTeachers((prev) => [...prev, newTeacher]);
     saveTeacherToFirestore(newTeacher).catch((err) =>
       console.warn('Failed to save teacher to Firestore:', err)
     );
-    addToast('Guru Mapel Ditambahkan', `Akun ${newTeacher.name} (${newTeacher.subject}) berhasil disimpan.`, 'success');
+    addToast(
+      'Akun Guru Ditambahkan',
+      `Akun ${newTeacher.name} (${newTeacher.subject}) beserta PIN login berhasil disimpan.`,
+      'success'
+    );
   };
 
   // Update Teacher / Admin Handler
-  const handleUpdateTeacher = (updatedTeacher: Teacher) => {
-    setTeachers((prev) => prev.map((t) => (t.id === updatedTeacher.id ? updatedTeacher : t)));
-    if (currentTeacher?.id === updatedTeacher.id) {
-      setCurrentTeacher(updatedTeacher);
+  const handleUpdateTeacher = async (updatedTeacher: Teacher, newRawPin?: string) => {
+    const cleanPin = newRawPin?.trim();
+    let finalTeacher: Teacher = updatedTeacher;
+    if (cleanPin) {
+      const pinHash = await hashTeacherPin(cleanPin, updatedTeacher.id);
+      finalTeacher = {
+        ...updatedTeacher,
+        pinHash,
+        pinUpdatedAt: new Date().toISOString(),
+      };
     }
-    saveTeacherToFirestore(updatedTeacher).catch((err) =>
+
+    setTeachers((prev) => prev.map((t) => (t.id === finalTeacher.id ? finalTeacher : t)));
+    if (currentTeacher?.id === finalTeacher.id) {
+      setCurrentTeacher(finalTeacher);
+    }
+    saveTeacherToFirestore(finalTeacher).catch((err) =>
       console.warn('Failed to update teacher in Firestore:', err)
     );
     addToast(
       'Data Diperbarui',
-      `Profil ${updatedTeacher.name} (${updatedTeacher.role === 'admin' ? 'Admin' : updatedTeacher.subject}) berhasil disimpan.`,
+      cleanPin
+        ? `Profil & PIN baru untuk ${finalTeacher.name} berhasil disimpan.`
+        : `Profil ${finalTeacher.name} (${finalTeacher.role === 'admin' ? 'Admin' : finalTeacher.subject}) berhasil disimpan.`,
       'success'
     );
   };
@@ -476,7 +683,8 @@ export default function App() {
 
     setTeachers((prev) => prev.filter((t) => t.id !== id));
     if (currentTeacher?.id === id) {
-      setCurrentTeacher(teachers.find((t) => t.id !== id) || null);
+      setCurrentTeacher(null);
+      safeRemoveItem(LOCAL_STORAGE_KEYS.CURRENT_TEACHER);
     }
     deleteTeacherFromFirestore(id).catch((err) =>
       console.warn('Failed to delete teacher from Firestore:', err)
@@ -881,11 +1089,23 @@ export default function App() {
     addToast('Siswa Dihapus', `${ids.length} siswa berhasil dihapus secara permanen.`, 'info');
   };
 
-  // Reset to initial dummy data
+  // Reset to initial data while preserving Admin PIN protection
   const handleResetData = () => {
+    const existingAdmin =
+      teachers.find((t) => t.id === 'tch-admin') ||
+      teachers.find((t) => t.role === 'admin');
+    const resetAdmin: Teacher = {
+      ...INITIAL_TEACHERS[0],
+      ...(existingAdmin?.email ? { email: existingAdmin.email } : {}),
+      ...(existingAdmin?.pinHash
+        ? { pinHash: existingAdmin.pinHash, pinUpdatedAt: existingAdmin.pinUpdatedAt }
+        : {}),
+    };
+    const resetTeachers = [resetAdmin];
+
     setStudents(INITIAL_STUDENTS);
-    setTeachers(INITIAL_TEACHERS);
-    setCurrentTeacher(INITIAL_TEACHERS[0]);
+    setTeachers(resetTeachers);
+    setCurrentTeacher(resetAdmin.pinHash ? resetAdmin : null);
     const initAtt = generateInitialAttendance(getTodayDateString());
     setAttendanceRecords(initAtt);
     setSettings(DEFAULT_SETTINGS);
@@ -893,15 +1113,23 @@ export default function App() {
     safeRemoveItem(LOCAL_STORAGE_KEYS.ATTENDANCE);
     safeRemoveItem(LOCAL_STORAGE_KEYS.SETTINGS);
     safeRemoveItem(LOCAL_STORAGE_KEYS.TEACHERS);
-    safeRemoveItem(LOCAL_STORAGE_KEYS.CURRENT_TEACHER);
+    if (!resetAdmin.pinHash) {
+      safeRemoveItem(LOCAL_STORAGE_KEYS.CURRENT_TEACHER);
+    }
 
     // Sync reset to Firestore
     syncAllStudentsToFirestore(INITIAL_STUDENTS).catch((e) => console.warn(e));
+    syncAllTeachersToFirestore(resetTeachers).catch((e) => console.warn(e));
+    teachers
+      .filter((t) => t.id !== 'tch-admin')
+      .forEach((t) => {
+        deleteTeacherFromFirestore(t.id).catch(() => {});
+      });
     saveSettingsToFirestore(DEFAULT_SETTINGS).catch((e) => console.warn(e));
-    addToast('Reset Berhasil', 'Data berhasil dikembalikan ke sampel data awal SD.', 'info');
+    addToast('Reset Berhasil', 'Data berhasil dikembalikan ke pengaturan awal tanpa data dummy.', 'info');
   };
 
-  // Restore Data Handler for Cloud Sync / JSON File Import
+  // Restore Data Handler for Cloud Sync / JSON File Import (Clean Replace, avoids merging with previous school)
   const handleRestoreData = (restored: {
     students: Student[];
     attendanceRecords: AttendanceRecord[];
@@ -910,7 +1138,8 @@ export default function App() {
   }) => {
     if (restored.students) {
       setStudents(restored.students);
-      syncAllStudentsToFirestore(restored.students).catch((e) => console.warn(e));
+      // Cleanly replace students in Firestore so orphaned students from other schools are purged
+      replaceFirestoreStudents(restored.students).catch((e) => console.warn(e));
     }
     if (restored.attendanceRecords) {
       setAttendanceRecords(restored.attendanceRecords);
@@ -922,9 +1151,35 @@ export default function App() {
     if (restored.teachers) {
       setTeachers(restored.teachers);
     }
+    addToast(
+      'Restorasi Database Sukses',
+      `Data berhasil diganti bersih (${restored.students?.length || 0} Siswa). Data sekolah lama telah dibersihkan.`,
+      'success'
+    );
   };
 
   const todayCount = attendanceRecords.filter((r) => r.date === todayStr).length;
+
+  // Mandatory Authentication Gate: Never render school dashboard/data until user logs in with PIN
+  if (!currentTeacher) {
+    return (
+      <ErrorBoundary fallbackTitle="Terjadi Kendala pada Layar Login">
+        <div className="min-h-screen bg-[#4a070e] dark:bg-[#200204] text-slate-800 dark:text-slate-100 font-['Plus_Jakarta_Sans',sans-serif] selection:bg-rose-700 selection:text-white transition-colors duration-200">
+          <Toast toasts={toasts} onDismiss={dismissToast} />
+          <OfflineIndicator />
+          <LoginModal
+            teachers={teachers}
+            currentTeacher={null}
+            schoolName={settings.schoolName}
+            isCheckingCloudAuth={isCheckingCloudAuth}
+            onLogin={handleTeacherLogin}
+            onSetupAdminPin={handleSetupAdminPin}
+            canClose={false}
+          />
+        </div>
+      </ErrorBoundary>
+    );
+  }
 
   return (
     <ErrorBoundary fallbackTitle="Terjadi Kendala pada Aplikasi Utama">
@@ -948,11 +1203,14 @@ export default function App() {
 
         {/* Right Column: Header (Date & Dark/Light mode only) and Main Content */}
         <div className="flex-1 flex flex-col min-w-0 min-h-screen">
-          {/* Top Header - ONLY Date/Time and Dark/Light Mode toggle as requested */}
+          {/* Top Header with Date/Time, Theme Toggle, and Cloud Sync Indicator */}
           <Header
             isDarkMode={isDarkMode}
             onToggleDarkMode={handleToggleDarkMode}
             onToggleMobileSidebar={() => setIsMobileSidebarOpen(true)}
+            isCustomCloud={isCustomCloud}
+            cloudProjectName={cloudProjectName}
+            onOpenCloudSettings={() => setActiveTab('simulator')}
           />
 
           {/* Toast Notifications */}
@@ -994,10 +1252,6 @@ export default function App() {
                 settings={settings}
                 teachers={teachers}
                 currentTeacher={currentTeacher}
-                onSelectTeacher={(t) => {
-                  setCurrentTeacher(t);
-                  addToast('Guru Pengabsen Diubah', `Petugas pengabsen aktif: ${t.name}`, 'info');
-                }}
                 onRecordAttendance={handleRecordAttendance}
               />
             </ErrorBoundary>
@@ -1032,6 +1286,9 @@ export default function App() {
                 students={students}
                 attendanceRecords={attendanceRecords}
                 settings={settings}
+                teachers={teachers}
+                scheduledLeaves={scheduledLeaves}
+                behaviorLogs={behaviorLogs}
                 currentTeacher={currentTeacher}
                 isDarkMode={isDarkMode}
                 onToggleDarkMode={handleToggleDarkMode}
@@ -1040,6 +1297,11 @@ export default function App() {
                 onResetData={handleResetData}
                 onOpenAnnouncement={handleOpenAnnouncement}
                 onResetAnnouncementStatus={handleResetAnnouncementStatus}
+                onNotify={addToast}
+                onFirebaseUpdated={(isCustom, projectId) => {
+                  setIsCustomCloud(isCustom);
+                  setCloudProjectName(projectId);
+                }}
               />
             </ErrorBoundary>
           )}
@@ -1050,7 +1312,9 @@ export default function App() {
           <LoginModal
             teachers={teachers}
             currentTeacher={currentTeacher}
+            schoolName={settings.schoolName}
             onLogin={handleTeacherLogin}
+            onSetupAdminPin={handleSetupAdminPin}
             onClose={() => setIsLoginModalOpen(false)}
             canClose={true}
           />

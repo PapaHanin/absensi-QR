@@ -87,6 +87,8 @@ export interface Teacher {
   role: 'admin' | 'guru';
   teacherType: TeacherType;
   homeroomClass?: string; // e.g. "Kelas 1", "Kelas 2" (wajib diisi untuk wali_kelas)
+  pinHash?: string; // Salted SHA-256 hash of login PIN/Password
+  pinUpdatedAt?: string;
 }
 
 export type LeaveType = 'Izin' | 'Sakit' | 'Dispensasi';

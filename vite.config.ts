@@ -15,9 +15,9 @@ export default defineConfig(() => {
         includeAssets: ['favicon.png', 'apple-touch-icon.png', 'icon.svg'],
         manifest: {
           id: '/',
-          name: 'Remix ABSENSI OGOMOJOLO',
-          short_name: 'Absensi Ogo',
-          description: 'Sistem Absensi Pintar QR Code SDN Kecil Ogomojolo',
+          name: 'ABSENSI SISWA',
+          short_name: 'Absensi Siswa',
+          description: 'Sistem Absensi Pintar Siswa QR Code',
           theme_color: '#4a070e',
           background_color: '#4a070e',
           display: 'standalone',
@@ -45,7 +45,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [
             {
@@ -93,10 +93,23 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),
+      {
+        name: 'safe-vite-client-ws-send',
+        apply: 'serve' as const,
+        transform(code: string, id: string) {
+          if (id.includes('vite/dist/client/client.mjs')) {
+            return code.replace(
+              'ws.send(JSON.stringify(data));',
+              'if (ws && ws.readyState === ws.OPEN) { ws.send(JSON.stringify(data)); }'
+            );
+          }
+          return null;
+        },
+      },
     ],
     resolve: {
       alias: {
